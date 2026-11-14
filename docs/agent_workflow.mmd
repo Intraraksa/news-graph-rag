@@ -1,0 +1,46 @@
+%% Phone agent workflow: live call loop, GraphRAG retrieval tool, offline ingestion.
+%% Preview in VS Code with a Mermaid extension, or paste into https://mermaid.live
+flowchart TD
+    %% ---------- Live call path ----------
+    U(["Caller question"]) --> S((START))
+    S --> CB["chatbot node<br/>Nova via ChatBedrockConverse<br/>bind_tools(TOOLS) + phone system prompt"]
+    CB -->|"tools_condition: AIMessage has tool_calls"| T["tools node<br/>ToolNode(TOOLS, handle_tool_errors=True)"]
+    CB -->|"no tool_calls"| E((END))
+    T -->|"ToolMessage with context"| CB
+    E --> R(["Spoken reply: 1-3 sentences, no markdown"])
+
+    %% ---------- Retrieval tool ----------
+    T -.->|"calls"| Q1
+    subgraph TOOL["search_knowledge_base(query) -> retrieve_context"]
+        Q1["to_fulltext_query<br/>strip Lucene chars, lowercase"] --> Q2{"query empty?"}
+        Q2 -->|"yes"| NM["No matching information found"]
+        Q2 -->|"no"| FE["find_entities<br/>index: entity_id_fulltext<br/>top 5"]
+        FE --> FF["entity_facts<br/>1-hop relationships, max 10<br/>e.g. Sam Altman WORKS_FOR OpenAI"]
+        FE --> P1["passages via MENTIONS<br/>ranked by matched entities"]
+        Q2 -->|"no"| P2["document_text_fulltext<br/>top-up fallback"]
+        P1 --> MG["merge, dedupe by d.id<br/>max 3 passages x 600 chars"]
+        P2 --> MG
+        FF --> C["format context<br/>Entities / Facts / Sources<br/>cap 2500 chars"]
+        MG --> C
+        ERR["any exception -> 'knowledge base unavailable'"]
+    end
+    C -.->|"returns text"| T
+    NM -.-> T
+    ERR -.-> T
+
+    %% ---------- Storage ----------
+    DB[("Neo4j Aura<br/>__Entity__, Document, MENTIONS")]
+    FE <-.-> DB
+    FF <-.-> DB
+    P1 <-.-> DB
+    P2 <-.-> DB
+
+    %% ---------- Offline ingestion (already built) ----------
+    subgraph ING["Offline ingestion: pipeline.ingest(data/)"]
+        L1["1 load_documents"] --> L2["2 chunk_documents"]
+        L2 --> L3["3 get_extraction_llm"]
+        L3 --> L4["4 extract_graph<br/>LLMGraphTransformer"]
+        L4 --> L5["5 build_graph<br/>normalize + dedupe"]
+        L5 --> L6["6 save_graph + ensure_schema"]
+    end
+    L6 --> DB
